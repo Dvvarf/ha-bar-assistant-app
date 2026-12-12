@@ -3,6 +3,15 @@
 All notable changes to this add-on are documented here. Versions follow the
 5-part `<BA_maj>.<BA_min>.<SR_maj>.<SR_min>.<pkg>` scheme described in `CLAUDE.md`.
 
+## 6.16.5.14.1
+
+- Shut the add-on down cleanly. The bundled server image declares `SIGQUIT` as
+  its stop signal, but the s6-overlay supervisor running as PID 1 only shuts
+  down on `SIGTERM` and ignores `SIGQUIT`. Every stop, restart or update
+  therefore sat idle until Home Assistant's 10-second timeout and then
+  force-killed Meilisearch, the API and the database writer. The image now
+  stops on `SIGTERM`, so the services shut down in order within a few seconds.
+
 ## 6.16.5.14.0
 
 > ⚠️ **Major upgrade of both upstreams — back up the add-on before updating.**

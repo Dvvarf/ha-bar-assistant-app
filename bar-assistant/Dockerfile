@@ -582,7 +582,7 @@ RUN chmod +x /etc/s6-overlay/s6-rc.d/meilisearch/run \
              /etc/s6-overlay/s6-rc.d/salt-rim/run
 
 LABEL \
-  io.hass.version="6.16.5.14.0" \
+  io.hass.version="6.16.5.14.1" \
   io.hass.type="app" \
   io.hass.arch="aarch64|amd64" \
   io.hass.name="Bar Assistant stack" \
@@ -615,3 +615,15 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
    || exit 1
 
 # Keep the base image's s6 ENTRYPOINT (/init) -- it now supervises all three.
+
+# ---------------------------------------------------------------------------
+# Stop signal. The base (serversideup) declares STOPSIGNAL SIGQUIT -- right for
+# an image whose PID 1 is php-fpm, wrong here: PID 1 is s6-overlay's s6-svscan,
+# whose SIGQUIT handler (/run/service/.s6-svscan/SIGQUIT) is EMPTY. Only SIGTERM
+# runs s6-linux-init-shutdown, which brings the services down in order. With
+# the inherited SIGQUIT, `docker stop` (and so every HA stop/restart/update)
+# did nothing until Supervisor's timeout (10s by default) and then SIGKILLed
+# Meilisearch, php-fpm and the SQLite writer (exit 137). With SIGTERM the
+# stack shuts down cleanly in ~3s (exit 0). The smoke test guards this.
+# ---------------------------------------------------------------------------
+STOPSIGNAL SIGTERM
