@@ -44,8 +44,18 @@ IMAGE=ha-bar-assistant:test ./tests/smoke.sh
 bash scripts/check-version-sync.sh
 ```
 
-Releasing: bump `version:` in `bar-assistant/config.yaml` and `io.hass.version`
-in the Dockerfile (they must match — see versioning notes in
-`bar-assistant/CLAUDE.md`), then push a matching git tag
-(`git tag 5.15.4.15.0 && git push origin 5.15.4.15.0`) to trigger the publish
-workflow.
+### Branches and releases
+
+Home Assistant's add-on store follows **`main`** and offers an update as soon as
+`version:` in `bar-assistant/config.yaml` changes there. So `main` holds only
+released versions, and nobody pushes or merges into it:
+
+- **`dev`** is where work happens. Open PRs against `dev` (Renovate does too).
+  The bump-version workflow bumps the packaging revision inside those PRs.
+- **Releasing:** publish a GitHub Release whose tag is `v<version>` (matching
+  `config.yaml`) and whose target is `dev`. `publish.yaml` builds and pushes the
+  images, then fast-forwards `main` to the released commit. Only then does Home
+  Assistant see the new version, so it never offers one whose image is missing.
+
+`main` is protected so that only the support App (used by `publish.yaml`) can
+update it.

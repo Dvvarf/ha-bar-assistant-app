@@ -5,7 +5,9 @@ name: CI (build + smoke test)
 
 on:
   push:
-    branches: [main]
+    # dev is the development branch; main only moves when a release is
+    # promoted, to a commit these already ran on.
+    branches: [dev]
   pull_request:
   workflow_dispatch:
 
