@@ -3,9 +3,10 @@ name: Bump packaging revision
 # Auto-increment the <pkg> field (5th part) of the add-on version -- in BOTH
 # config.yaml `version:` and the Dockerfile io.hass.version LABEL -- and prepend
 # a matching CHANGELOG.md entry, by committing the bump INTO the open PR (not to
-# main). main is protected and github-actions[bot] cannot bypass it, so the bump
+# dev). dev is protected and github-actions[bot] cannot bypass it, so the bump
 # rides along in the PR and lands through the normal protected merge; nothing
-# pushes to main directly.
+# pushes to dev directly. The bump only reaches main (the branch Home Assistant
+# reads) when publish.yaml releases it, after the image exists.
 #
 # The commit is pushed with a GitHub App token (not the default GITHUB_TOKEN) on
 # purpose: a push by GITHUB_TOKEN would NOT re-trigger the required PR checks, so
@@ -24,7 +25,7 @@ name: Bump packaging revision
 on:
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [main]
+    branches: [dev]
 
 # One run per PR; a newer push supersedes an in-flight run.
 concurrency:
@@ -61,6 +62,7 @@ jobs:
       - name: Decide whether to bump, and do it
         env:
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
@@ -76,10 +78,10 @@ jobs:
             exit 0
           fi
 
-          # Base = merge-base of main and this branch (the PR's true starting
-          # point, robust to main advancing while the PR is open).
-          git fetch --no-tags origin main
-          base="$(git merge-base origin/main HEAD)"
+          # Base = merge-base of the PR's base branch (dev) and this branch (the
+          # PR's true starting point, robust to dev advancing while it is open).
+          git fetch --no-tags origin "$BASE_REF"
+          base="$(git merge-base "origin/$BASE_REF" HEAD)"
 
           ver_at() {  # ver_at <ref> -> the version string in config.yaml at <ref>
             git show "$1:bar-assistant/config.yaml" 2>/dev/null \

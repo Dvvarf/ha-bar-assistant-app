@@ -9,6 +9,12 @@ name: Publish to GHCR
 #
 # Trigger: a pushed git tag matching the 5-part version, or a published Release.
 #   git tag 5.15.4.15.0 && git push origin 5.15.4.15.0
+#
+# Branches: Home Assistant reads config.yaml `version:` from main, and offers it
+# as an update as soon as it changes there. So development happens on dev, and
+# main only moves here, in the last job: after the :<version> image is in GHCR,
+# main is fast-forwarded to the released commit. HA can therefore never see a
+# version whose image doesn't exist yet. Release from dev (the Release's target).
 
 on:
   push:
@@ -150,3 +156,56 @@ jobs:
             "$IMAGE:$VERSION-amd64" \
             "$IMAGE:$VERSION-aarch64"
           docker buildx imagetools inspect "$IMAGE:$VERSION"
+
+  # Only now, with :<version> pullable, let Home Assistant see the version:
+  # fast-forward main (the branch HA's add-on store follows) to the released
+  # commit. main is protected so that nothing else moves it; the push uses the
+  # support App's token because the App is the ruleset's bypass actor
+  # (GITHUB_TOKEN can't bypass it).
+  promote:
+    name: Release to main (what Home Assistant sees)
+    needs: [guard, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.SUPPORT_APP_ID }}
+          private-key: ${{ secrets.SUPPORT_APP_PRIVATE_KEY }}
+
+      # Same commit the images were built from (the Release's tag, or the
+      # dispatched ref).
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          fetch-depth: 0
+
+      - name: Fast-forward main to ${{ needs.guard.outputs.version }}
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          git fetch --no-tags origin main dev
+          main="$(git rev-parse origin/main)"
+          echo "release $VERSION = $sha; main = $main"
+
+          # main only ever takes commits that went through dev's PR checks.
+          if ! git merge-base --is-ancestor "$sha" origin/dev; then
+            echo "::error::$sha is not on dev, so main was not moved. Release from dev."
+            exit 1
+          fi
+          if [ "$main" = "$sha" ]; then
+            echo "main is already at $VERSION."
+            exit 0
+          fi
+          # Never move main backwards or sideways (e.g. an older version being
+          # republished): HA would see the version go down.
+          if ! git merge-base --is-ancestor "$main" "$sha"; then
+            echo "::warning::main ($main) is not an ancestor of $VERSION ($sha); main left where it is."
+            exit 0
+          fi
+          # A plain push: fast-forward only, never forced.
+          git push origin "$sha:refs/heads/main"
+          echo "main -> $VERSION ($sha)"

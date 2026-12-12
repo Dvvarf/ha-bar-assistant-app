@@ -4,6 +4,8 @@
     "config:recommended",
     ":dependencyDashboard"
   ],
+  "description": "PRs target dev: main is the release branch Home Assistant reads, and only the publish workflow moves it (see the README's Branches section). This file is read from main, so a change here takes effect at the next release.",
+  "baseBranchPatterns": ["dev"],
   "timezone": "UTC",
   "labels": ["dependencies"],
   "schedule": ["before 6am on monday"],

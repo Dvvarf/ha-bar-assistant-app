@@ -43,6 +43,16 @@ Repo-root tooling: `scripts/check-version-sync.sh` (asserts `config.yaml`
 `BUILD_FROM` tags all agree), and `.github/workflows/` (`lint.yaml`, `ci.yaml`
 build+smoke, `publish.yaml` → GHCR on a release tag).
 
+**Branches:** PRs go to `dev`, never `main`. Supervisor clones the store repo's
+`main` and offers `config.yaml` `version:` as an update the moment it changes
+there, with no check that `ghcr.io/...:<version>` exists (a merged-but-unreleased
+bump gave users `[404] manifest unknown`). So `main` only moves in
+`publish.yaml`'s last job, which fast-forwards it to the released commit after the
+image is pushed. Don't "fix" this by giving users a `#branch` repository URL:
+Supervisor derives the repository id, and so the installed add-on's slug, from
+the full URL string, so a changed URL is a different add-on (reinstall, data left
+behind).
+
 **Intentionally absent** (removed during development, do not re-add without reason):
 
 - `run.sh` — not used; s6 supervises all three services directly.
