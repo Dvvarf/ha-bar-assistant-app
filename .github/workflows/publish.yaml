@@ -1,9 +1,10 @@
 name: Publish to GHCR
 
-# Builds both architectures and pushes a single multi-arch manifest that Home
-# Assistant pulls (ghcr.io/dvvarf/ha-bar-assistant-app). buildx attaches both
-# linux/amd64 and linux/arm64 to one manifest, so config.yaml's `image:` needs
-# no {arch} placeholder -- the registry resolves the right arch at pull time.
+# Builds both architectures (natively, one runner each) and pushes a single
+# multi-arch manifest that Home Assistant pulls
+# (ghcr.io/dvvarf/ha-bar-assistant-app). The index references the linux/amd64
+# and linux/arm64 images, so config.yaml's `image:` needs no {arch}
+# placeholder -- the registry resolves the right arch at pull time.
 # This matches the current home-assistant/addons-example ("apps") template.
 #
 # Trigger: a pushed git tag matching the 5-part version, or a published Release.
@@ -60,18 +61,36 @@ jobs:
           fi
           echo "version=$cfg_ver" >> "$GITHUB_OUTPUT"
 
-  publish:
-    name: Build + push multi-arch manifest
+  # Each architecture is built natively on a runner of its own arch (same
+  # runners as ci.yaml, so no QEMU) and pushed as a single-platform image under
+  # its OWN tag, e.g. :6.16.5.14.2-amd64 / :6.16.5.14.2-aarch64.
+  #
+  # Why per-arch tags: GHCR lists every manifest in a package as a "version".
+  # A one-shot multi-platform push leaves the per-arch image manifests inside
+  # the tagged index with no tag of their own, so every release added two
+  # "untagged" versions to the package -- which are still in use (deleting one
+  # breaks pulls for that arch). Pushing each arch by tag first, then stitching
+  # the index from those tags, means every manifest in the package is tagged.
+  build:
+    name: Build + push ${{ matrix.arch }}
     needs: guard
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-26.04
+          - arch: aarch64
+            platform: linux/arm64
+            runner: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -82,15 +101,52 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push multi-arch manifest
+      - name: Build and push ${{ matrix.platform }}
         uses: docker/build-push-action@v7
         with:
           context: ./bar-assistant
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ matrix.platform }}
           push: true
+          # No provenance/SBOM: either would wrap this single-platform image in
+          # an index with an attestation manifest, i.e. untagged versions again.
           provenance: false
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.OWNER }}/ha-bar-assistant-app:${{ needs.guard.outputs.version }}
-            ${{ env.REGISTRY }}/${{ env.OWNER }}/ha-bar-assistant-app:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          sbom: false
+          tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/ha-bar-assistant-app:${{ needs.guard.outputs.version }}-${{ matrix.arch }}
+          # Same per-arch scope as ci.yaml, so a release reuses main's CI cache.
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+  publish:
+    name: Push multi-arch manifest
+    needs: [guard, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Builds an index that references the two per-arch manifests by digest
+      # (no re-push of layers), tagged :<version> and :latest. This is what
+      # config.yaml's `image:` resolves; the -amd64/-aarch64 tags just keep the
+      # children tagged.
+      - name: Create and push :version + :latest
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.OWNER }}/ha-bar-assistant-app
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create \
+            -t "$IMAGE:$VERSION" \
+            -t "$IMAGE:latest" \
+            "$IMAGE:$VERSION-amd64" \
+            "$IMAGE:$VERSION-aarch64"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
