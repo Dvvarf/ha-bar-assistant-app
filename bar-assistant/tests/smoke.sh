@@ -164,6 +164,26 @@ else
     echo "  FAIL container health = '${health:-unknown}' after upgrade (want healthy)"; fail=1
 fi
 
+# ---------------------------------------------------------------------------
+# Graceful stop: stop the container exactly as HA Supervisor does -- with the
+# image's own STOPSIGNAL and Supervisor's default 10s timeout -- and require a
+# clean exit (code 0) well inside it. s6-overlay's PID 1 only shuts down on
+# SIGTERM; the base image's inherited STOPSIGNAL SIGQUIT is a no-op for it, so
+# without the Dockerfile's `STOPSIGNAL SIGTERM` this times out and Docker
+# SIGKILLs the stack (exit 137).
+# ---------------------------------------------------------------------------
+echo "==> Checking graceful stop (image STOPSIGNAL, 10s timeout like HA)"
+t0=$SECONDS
+docker stop -t 10 "$CONTAINER" >/dev/null
+dt=$((SECONDS - t0))
+code="$(docker inspect -f '{{.State.ExitCode}}' "$CONTAINER")"
+if [ "$code" = 0 ] && [ "$dt" -lt 8 ]; then
+    echo "  ok   stopped cleanly in ${dt}s (exit $code)"
+else
+    echo "  FAIL stop took ${dt}s with exit $code (want exit 0 well under 10s;"
+    echo "       137 = SIGKILLed after the timeout -- check STOPSIGNAL)"; fail=1
+fi
+
 if [ "$fail" != 0 ]; then
     echo "==> SMOKE TEST FAILED" >&2
     docker logs "$CONTAINER" 2>&1 | tail -n 80 >&2

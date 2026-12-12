@@ -387,6 +387,14 @@ Each is encoded in the Dockerfile with an inline comment; this is the index of
    `99-bass → meili-ready` and `50-laravel-automations → prep` edges are
    `touch`ed there. The Dockerfile `test`s this layout at build time so a future
    move fails the build rather than shipping a dead image.
+9. **`STOPSIGNAL SIGTERM`, not the inherited `SIGQUIT`.** serversideup declares
+   `STOPSIGNAL SIGQUIT` (graceful for a php-fpm PID 1), but here PID 1 is
+   s6-svscan, whose `/run/service/.s6-svscan/SIGQUIT` handler is empty; only
+   `SIGTERM` runs `s6-linux-init-shutdown`. With `SIGQUIT`, `docker stop` -- and
+   so every HA stop/restart/update -- did nothing until Supervisor's timeout
+   (add-on `timeout:`, default 10s), then SIGKILLed the whole stack (exit 137).
+   With `SIGTERM` it stops cleanly in ~3s (exit 0). The smoke test stops the
+   container the way HA does and asserts this.
 
 ## The Alpine question (decided: stay on Debian)
 
