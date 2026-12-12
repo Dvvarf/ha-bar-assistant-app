@@ -58,8 +58,10 @@ USER root
 RUN printf '\nuser = www-data\ngroup = www-data\n' \
         >> /usr/local/etc/php-fpm.d/docker-php-serversideup-pool.conf
 
+# sqlite3: the CLI the HA backup_pre hook (ba-backup-pre.sh) snapshots the DB
+# with. The base ships it today; listing it keeps backups working if it stops.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl gettext-base jq \
+    && apt-get install -y --no-install-recommends curl gettext-base jq sqlite3 \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -233,6 +235,46 @@ mkdir -p /data/meilisearch \
 # valid empty SQLite DB; migrate fills it. The `fix-owner` oneshot (after
 # 99-bass) is the backstop for anything else 99-bass creates as root.
 DB_FILE="${DB_DATABASE:-/data/bar-assistant/database.ba3.sqlite}"
+
+# ---------------------------------------------------------------------------
+# Restore from a Home Assistant backup (see ba-backup-pre.sh below).
+#
+# A HOT backup tars /data while the API is live, so the copy of the WAL-mode
+# SQLite DB (+ -wal/-shm) in it can be torn. backup_pre therefore drops a
+# consistent snapshot into $SNAP_DIR (ids match) plus a $PENDING token that
+# config.yaml's backup_exclude keeps OUT of the backup; backup_post removes both.
+# So at boot:
+#   snapshot + matching PENDING  -> a backup was interrupted before backup_post
+#                                   ran (same disk): the live DB is newer, keep
+#                                   it and drop the stale snapshot.
+#   snapshot, no PENDING         -> /data came from a restored backup (restore
+#                                   wipes /data, and the token was never in the
+#                                   tar): the snapshot is the consistent copy,
+#                                   so it replaces the possibly-torn live files.
+#   no snapshot                  -> normal boot, or a backup taken while the
+#                                   add-on was stopped (files already at rest).
+# This runs before anything opens the DB (every DB user is ordered after prep).
+# ---------------------------------------------------------------------------
+SNAP_DIR=/data/bar-assistant/ha-backup
+PENDING=/data/bar-assistant/.ha-backup-pending
+RESTORED=0
+if [ -f "$SNAP_DIR/database.sqlite" ]; then
+    if [ -f "$PENDING" ] && [ -f "$SNAP_DIR/id" ] \
+       && [ "$(cat "$PENDING")" = "$(cat "$SNAP_DIR/id")" ]; then
+        echo "ba-prep: discarding the snapshot of an interrupted backup; keeping the live database" >&2
+    else
+        echo "ba-prep: restored from a Home Assistant backup; installing its database snapshot" >&2
+        rm -f "$DB_FILE" "$DB_FILE-wal" "$DB_FILE-shm" "$DB_FILE-journal"
+        mv "$SNAP_DIR/database.sqlite" "$DB_FILE"
+        RESTORED=1
+    fi
+fi
+rm -rf "$SNAP_DIR" "$PENDING"
+# Remember whether real data predates this boot (restore, or any existing
+# install) -- used below to rebuild a missing search index from it.
+DB_HAS_DATA=0
+[ -s "$DB_FILE" ] && DB_HAS_DATA=1
+
 [ -e "$DB_FILE" ] || : > "$DB_FILE"
 chown -R www-data:www-data /data/meilisearch /data/bar-assistant 2>/dev/null || true
 
@@ -269,7 +311,23 @@ meili_needs_rebuild() {
     # Patch never breaks the on-disk format; compare major.minor only.
     [ "${eng%.*}" != "${dbv%.*}" ]
 }
-if meili_needs_rebuild; then
+# Home Assistant backups leave the search index out (backup_exclude in
+# config.yaml: a hot copy of its LMDB files is not crash-safe, and it is fully
+# derivable from SQLite). So after a restore the index is missing -- or, from a
+# backup made before that exclusion existed, a possibly-torn hot copy -- while
+# the DB holds real data: rebuild it here exactly like a version jump. A truly
+# fresh install (empty DB) is left alone; 99-bass creates the index from scratch.
+meili_needs_restore_rebuild() {
+    [ "$RESTORED" = 1 ] && return 0
+    [ "$DB_HAS_DATA" = 1 ] && [ ! -e "$MEILI_DIR/VERSION" ]
+}
+if meili_needs_restore_rebuild; then
+    echo "ba-prep: search index missing after a restore; rebuilding it from the database" >&2
+    rm -rf "${MEILI_DIR:?}"
+    mkdir -p "$MEILI_DIR"
+    chown www-data:www-data "$MEILI_DIR" 2>/dev/null || true
+    : > /run/bar-assistant.meili-rebuild
+elif meili_needs_rebuild; then
     echo "ba-prep: Meilisearch DB version mismatch; purging $MEILI_DIR for rebuild" >&2
     rm -rf "${MEILI_DIR:?}"
     mkdir -p "$MEILI_DIR"
@@ -383,6 +441,22 @@ set_env MEILISEARCH_KEY "${MASTER_KEY}"
 set_env MEILISEARCH_HOST "${MEILISEARCH_HOST:-http://127.0.0.1:7700}"
 set_env ALLOW_REGISTRATION "${REG}"
 
+# Laravel APP_KEY. The image ships it blank and 99-bass's `key:generate` writes a
+# new one into the container's own .env -- which is thrown away whenever the
+# container is recreated (every update, and every backup restore), silently
+# rotating the key: sessions and signed export-download links die with it. Keep
+# it in /data instead, so it survives updates and travels in HA backups. First
+# boot on an existing install adopts the container's current key (no sign-outs);
+# otherwise generate one. 99-bass leaves a non-empty key alone (APP_ENV=production
+# + non-interactive -> key:generate declines to overwrite).
+KEY_FILE=/data/bar-assistant/app-key
+if [ ! -s "$KEY_FILE" ]; then
+    key="$(grep -E '^APP_KEY=base64:.+' "$ENVFILE" 2>/dev/null | head -1 | cut -d= -f2-)"
+    [ -n "$key" ] || key="base64:$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+    (umask 077; printf '%s\n' "$key" > "$KEY_FILE")
+fi
+set_env APP_KEY "$(head -1 "$KEY_FILE")"
+
 # --- General optional toggles. Written only when the user actually set them;
 # left absent otherwise so the upstream config defaults apply. APP_NAME is quoted
 # because it may contain spaces. ---
@@ -454,6 +528,64 @@ done
 exit 0
 FIXOWN
 RUN chmod +x /usr/local/bin/ba-fix-owner.sh
+
+# ---------------------------------------------------------------------------
+# Home Assistant backups (config.yaml: backup: hot + backup_pre/backup_post).
+#
+# A hot backup tars /data while the add-on keeps serving. The SQLite DB runs in
+# WAL mode, so a plain file copy of database.ba3.sqlite(+ -wal/-shm) taken while
+# php-fpm writes can be torn or miss committed rows. Supervisor runs backup_pre
+# (via `docker exec`, as root, no shell) right before it starts the tar and
+# backup_post right after, so backup_pre takes a CONSISTENT snapshot through
+# SQLite's online-backup API (it copies a single point-in-time view even while
+# other connections write) into /data/bar-assistant/ha-backup/, which lands in
+# the tar; ba-prep installs it on the first boot after a restore. The $PENDING
+# token is in backup_exclude: its absence is how ba-prep tells a restored
+# backup from a backup that was interrupted before backup_post ran (see the
+# restore block in ba-prep). A failing pre command fails this add-on's part of
+# the backup loudly instead of silently shipping an inconsistent DB.
+# ---------------------------------------------------------------------------
+RUN cat > /usr/local/bin/ba-backup-pre.sh <<'BKPRE'
+#!/usr/bin/env bash
+set -euo pipefail
+DB="${DB_DATABASE:-/data/bar-assistant/database.ba3.sqlite}"
+SNAP_DIR=/data/bar-assistant/ha-backup
+PENDING=/data/bar-assistant/.ha-backup-pending
+rm -rf "$SNAP_DIR" "$PENDING"
+if [ ! -s "$DB" ]; then
+    echo "ba-backup-pre: no database yet; nothing to snapshot"
+    exit 0
+fi
+mkdir -p "$SNAP_DIR"
+chown www-data:www-data "$SNAP_DIR"
+tmp="$SNAP_DIR/database.sqlite.tmp"
+trap 'rm -f "$tmp" "$tmp-journal" "$tmp-wal" "$tmp-shm"' EXIT
+# As www-data, never root: opening a WAL DB can create its -wal/-shm files, and
+# root-owned ones would lock the API (www-data) out of its own database.
+as_www() { /command/s6-setuidgid www-data "$@"; }
+as_www sqlite3 -cmd '.timeout 30000' "$DB" ".backup '$tmp'"
+# Make the snapshot one self-contained file (rollback journal; the API switches
+# it back to WAL on first connect) and refuse to ship a damaged copy.
+as_www sqlite3 "$tmp" 'PRAGMA journal_mode=DELETE;' >/dev/null
+check="$(as_www sqlite3 "$tmp" 'PRAGMA integrity_check;')"
+if [ "$check" != ok ]; then
+    echo "ba-backup-pre: snapshot failed integrity_check: $check" >&2
+    exit 1
+fi
+id="$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM"
+printf '%s\n' "$id" > "$SNAP_DIR/id"
+printf '%s\n' "$id" > "$PENDING"
+mv "$tmp" "$SNAP_DIR/database.sqlite"
+trap - EXIT
+echo "ba-backup-pre: database snapshot ready ($(stat -c %s "$SNAP_DIR/database.sqlite") bytes)"
+BKPRE
+RUN cat > /usr/local/bin/ba-backup-post.sh <<'BKPOST'
+#!/usr/bin/env bash
+# The snapshot only has to exist while Supervisor writes the tar.
+rm -rf /data/bar-assistant/ha-backup /data/bar-assistant/.ha-backup-pending
+exit 0
+BKPOST
+RUN chmod +x /usr/local/bin/ba-backup-pre.sh /usr/local/bin/ba-backup-post.sh
 
 # Wait until Meilisearch is actually serving. The base's 99-bass init runs
 # `scout:sync-index-settings`, which hard-fails (set -e -> exit 2) if Meilisearch
