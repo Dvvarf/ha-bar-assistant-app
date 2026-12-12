@@ -87,6 +87,40 @@ curl -s "${BASE}/search/health" | grep -q '"status":"available"' \
     && echo "  ok   meilisearch available" \
     || { echo "  FAIL meilisearch not available"; fail=1; }
 
+# ---------------------------------------------------------------------------
+# Write path on a FRESH install, before any restart. Every check above is a
+# read, which is how a root-owned SQLite DB slipped through: the base's 99-bass
+# runs `artisan migrate` as root (USER root), so on first boot it CREATED the DB
+# root:root 0644, and php-fpm (www-data) got "attempt to write a readonly
+# database" until a restart re-ran ba-prep's chown. Registering a user is the
+# first write any real install does, so it must succeed on this very first boot.
+# We then log in (writes a token) and assert the file is www-data-owned.
+# ---------------------------------------------------------------------------
+echo "==> Checking the API can write on a fresh install (register + login)"
+api_post() {  # api_post <path> <json> -> prints body, then HTTP code on last line
+    curl -s -w '\n%{http_code}' -H 'Content-Type: application/json' -H 'Accept: application/json' \
+        -d "$2" "${BASE}/bar/api$1"
+}
+SMOKE_USER='{"name":"Smoke","email":"smoke@example.com","password":"Smoke-test-pass-123!"}'
+out="$(api_post /auth/register "$SMOKE_USER")"; code="${out##*$'\n'}"
+if [ "$code" = 200 ] || [ "$code" = 201 ]; then
+    echo "  ok   [$code] user registered"
+else
+    echo "  FAIL [$code] registration (want 200/201): $(printf '%s' "${out%$'\n'*}" | tr -d '\n' | head -c 300)"; fail=1
+fi
+out="$(api_post /auth/login '{"email":"smoke@example.com","password":"Smoke-test-pass-123!"}')"; code="${out##*$'\n'}"
+if [ "$code" = 200 ] && echo "$out" | grep -q '"token"'; then
+    echo "  ok   [$code] login issued a token"
+else
+    echo "  FAIL [$code] login (want 200 + token): $(printf '%s' "${out%$'\n'*}" | tr -d '\n' | head -c 300)"; fail=1
+fi
+owner="$(docker exec "$CONTAINER" sh -c 'stat -c %U "${DB_DATABASE:-/data/bar-assistant/database.ba3.sqlite}"' 2>/dev/null || true)"
+if [ "$owner" = www-data ]; then
+    echo "  ok   SQLite DB owned by www-data"
+else
+    echo "  FAIL SQLite DB owned by '${owner:-?}' (want www-data)"; fail=1
+fi
+
 echo "==> Checking static upload serving (regression guard for the 403 traversal fix)"
 docker exec -u 0 "$CONTAINER" sh -c \
   'mkdir -p /data/bar-assistant/uploads/cocktails/1 && printf JPEG > /data/bar-assistant/uploads/cocktails/1/x.jpg && chown -R www-data:www-data /data/bar-assistant/uploads'

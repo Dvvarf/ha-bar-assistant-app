@@ -134,6 +134,9 @@ first packaged release and `.1` added the optional AI/Redis/general add-on optio
   - A **`meili-reindex` oneshot** (ordered after `99-bass`) repopulates the
     Meilisearch index from SQLite **after a DB purge** — see "Meilisearch version
     jumps" below. Its `up` backgrounds the reindex so it never gates bring-up.
+  - A **`fix-owner` oneshot** (after `99-bass`, before `php-fpm`) chowns any
+    root-owned entries under `/data/bar-assistant` and `storage/` back to
+    `www-data` — see fix #10.
   - `ENTRYPOINT` is left as the base image's `/init`. No `CMD`. `config.yaml` sets
     `init: false` (required for s6-overlay v3 add-ons).
 - **Runs as `USER root`** so it can manage `/data` and write the s6 container
@@ -395,6 +398,16 @@ Each is encoded in the Dockerfile with an inline comment; this is the index of
    (add-on `timeout:`, default 10s), then SIGKILLed the whole stack (exit 137).
    With `SIGTERM` it stops cleanly in ~3s (exit 0). The smoke test stops the
    container the way HA does and asserts this.
+10. **Fresh-install DB is root-owned → "readonly database".** `99-bass` runs as
+   root here (`USER root`), so on the very first boot `artisan migrate` *creates*
+   `/data/bar-assistant/database.ba3.sqlite` as `root:root 0644` (and `mkdir`s
+   `uploads/{cocktails,ingredients,temp}` as root) **after** `prep` already ran
+   its chown. php-fpm (www-data) then fails every write — registration returns
+   500 `attempt to write a readonly database` — until a restart re-runs the
+   chown. Fix: `ba-prep` pre-creates the empty DB file before its chown, and the
+   `fix-owner` oneshot (`99-bass` → `fix-owner` → `php-fpm`) hands anything else
+   `99-bass` created as root back to www-data before the API serves a request.
+   The smoke test registers + logs in on the first boot and asserts the DB owner.
 
 ## The Alpine question (decided: stay on Debian)
 
