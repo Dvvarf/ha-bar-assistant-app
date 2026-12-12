@@ -1,5 +1,5 @@
 name: "Bar Assistant"
-version: "6.16.5.14.2"
+version: "6.16.5.14.3"
 description: "Meilisearch + Bar Assistant API + Salt Rim in a single add-on"
 url: "https://github.com/karlomikus/bar-assistant"
 slug: "bar-assistant"
@@ -23,6 +23,30 @@ panel_icon: "mdi:glass-cocktail"
 # HEALTHCHECK gives both the health indicator in the UI and the auto-restart
 # (when the user's Watchdog toggle is on) -- and it probes all three inner
 # services, including Meilisearch. See the HEALTHCHECK in the Dockerfile.
+
+# Home Assistant backups. They are HOT (the default `backup: hot`, not written
+# out because the add-on linter rejects default values): the add-on keeps
+# serving while Supervisor tars /data, and backup_pre/backup_post (run inside
+# the container) bracket that tar with a consistent SQLite snapshot, because a
+# raw copy of the live WAL-mode DB can be torn. ba-prep installs the snapshot on
+# the first boot after a restore and rebuilds the search index from the DB.
+# `backup: cold` would also restore fine (files at rest, hooks skipped) but
+# takes the add-on down for every backup. See "Backups" in CLAUDE.md.
+backup_pre: /usr/local/bin/ba-backup-pre.sh
+backup_post: /usr/local/bin/ba-backup-post.sh
+# Supervisor matches each glob against the file's full path from the right, so
+# a bare name matches that file/dir wherever it sits (an excluded dir is skipped
+# whole). Nothing user-owned is named like these.
+backup_exclude:
+  # Search index: derivable from SQLite (rebuilt after a restore), and a hot
+  # copy of its LMDB files is not crash-safe.
+  - meilisearch
+  # Marker that only exists DURING a backup. Its absence after a restore is how
+  # ba-prep knows to install the snapshot -- it must never be in the tar.
+  - .ha-backup-pending
+  # Scratch disk for in-flight imports/unzips; recreated empty on boot.
+  - bar-assistant/temp
+
 ports:
   2118/tcp: 2118
 ports_description:

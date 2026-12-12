@@ -169,6 +169,10 @@ It does three things:
 4. **Meilisearch version guard** (see below): purges `/data/meilisearch` when the
    on-disk DB version doesn't match the engine, so a version bump can't crash-loop
    the engine.
+5. **Backup restore** (see "Backups" below): installs the DB snapshot from a
+   restored HA backup, and rebuilds a missing search index from SQLite.
+6. **APP_KEY**: keeps Laravel's key in `/data/bar-assistant/app-key` and writes
+   it into `.env`, so it survives container recreation and travels in backups.
 
 ---
 
@@ -238,6 +242,59 @@ and asserting it still comes up `healthy`.
 
 **Known gap:** `bar:full-backup` zips land in the storage-volume *root*
 (ephemeral), not `/data`. The DB and uploads (the important data) are persisted.
+- **Laravel `APP_KEY`:** `/data/bar-assistant/app-key` (0600). The base ships
+  `APP_KEY=` blank and `99-bass` runs `key:generate`, which writes the key into
+  the container's own `.env` -- lost on every container recreation (update,
+  restore), which silently rotated it. ba-prep now owns it (adopting the
+  container's current key on first boot after upgrading, else generating one) and
+  `set_env`s it before `99-bass`; `key:generate` then declines to overwrite a
+  non-empty key (production + non-interactive). Used for sessions/cookies and
+  signed export download links (`FileTokenService`); nothing in the DB is
+  encrypted with it.
+
+---
+
+## Backups (HA Supervisor)
+
+How Supervisor does it (verified in `supervisor/apps/app.py`, 2026-12): for a
+**hot** backup (the default; `backup:` is left unset because the add-on linter
+rejects default values) it runs `backup_pre` via `docker exec` (argv split, no
+shell, as the container's user = root), tars the add-on's `/data` (plus
+`addon.json` with the user's options, and the AppArmor profile), then runs
+`backup_post`. A non-zero hook exit fails this add-on's part of the backup.
+`backup_exclude` globs are matched with `PurePath.match` against the file's
+**full host path** (right-anchored), and an excluded directory is pruned whole.
+If the add-on is **stopped**, no hooks run and `/data` is tarred at rest. A
+**cold** backup stops the add-on and skips the hooks. **Restore** stops the
+add-on, deletes `/data`, `copytree`s the backup in (files come back
+**root-owned** -- ba-prep's `chown -R` fixes that on boot) and starts a new
+container.
+
+Why hooks: the SQLite DB runs in **WAL** mode (`config/database.php`), so a
+plain copy of `database.ba3.sqlite` + `-wal`/`-shm` taken while php-fpm writes
+can be torn or miss committed rows. Design:
+
+- `ba-backup-pre.sh`: SQLite online backup (`sqlite3 .backup`, as **www-data**
+  so no root-owned `-wal`/`-shm` appear) to
+  `/data/bar-assistant/ha-backup/database.sqlite`, switched to a rollback
+  journal (single self-contained file) and `integrity_check`ed; then writes the
+  same random id to `ha-backup/id` and to `/data/bar-assistant/.ha-backup-pending`.
+- `backup_exclude`: `meilisearch` (rebuildable; LMDB hot copy is not crash-safe),
+  `.ha-backup-pending`, `bar-assistant/temp` (scratch disk).
+- `ba-backup-post.sh`: deletes the snapshot and the pending token.
+- ba-prep on boot: snapshot present **and** matching pending token -> a backup
+  was interrupted before `backup_post` (same disk) -> keep the live DB, drop the
+  snapshot. Snapshot present, **no** token -> this `/data` is a restored backup
+  (the token was never in the tar) -> replace the live DB files with the
+  snapshot. Either way the snapshot is then removed. Then, if this was a restore
+  or the DB has data but `/data/meilisearch/VERSION` is missing, purge the index
+  dir and set the `meili-reindex` marker (same path as a version jump).
+- The live DB is deliberately **not** excluded, so a backup of a stopped add-on
+  (no hooks) still contains it.
+
+The smoke test (`tests/smoke.sh` + `tests/supervisor_backup.py`, which mirrors
+Supervisor's tar/exclude/restore logic) covers a hot backup + restore into a
+fresh container, an interrupted backup, and a stopped-add-on backup + restore.
 
 ---
 
@@ -408,6 +465,12 @@ Each is encoded in the Dockerfile with an inline comment; this is the index of
    `fix-owner` oneshot (`99-bass` → `fix-owner` → `php-fpm`) hands anything else
    `99-bass` created as root back to www-data before the API serves a request.
    The smoke test registers + logs in on the first boot and asserts the DB owner.
+11. **HA backups could hold a torn database and restored a stale search
+   index.** Supervisor's default hot backup tarred the live WAL-mode SQLite DB
+   and the Meilisearch LMDB files while they were in use. Fix: the
+   `backup_pre`/`backup_post` snapshot hooks, `backup_exclude`, and the restore
+   handling in ba-prep -- see "Backups (HA Supervisor)". The smoke test runs a
+   full backup/restore cycle.
 
 ## The Alpine question (decided: stay on Debian)
 

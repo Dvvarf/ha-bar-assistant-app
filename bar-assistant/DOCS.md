@@ -78,9 +78,30 @@ All state lives under `/data` (the HA-persistent volume):
 - Bar Assistant SQLite database: `/data/bar-assistant/database.ba3.sqlite`
 - Uploads / exports / temp: `/data/bar-assistant/{uploads,exports,temp}`
 
+- Laravel app key: `/data/bar-assistant/app-key` (kept here so logins and
+  export download links survive updates and restores)
+
 Known gap: `bar:full-backup` zips are written to the (ephemeral) storage volume
 root rather than `/data`; the database and uploads — the important data — are
 persisted.
+
+## Backups
+
+The add-on is included in Home Assistant backups (**Settings → System →
+Backups**) and keeps running while a backup is taken. A backup holds:
+
+- a consistent copy of the database (users, bars, recipes, inventories),
+  taken with SQLite's online backup right before the backup starts, so writes
+  in progress can't corrupt it;
+- uploaded images and exports;
+- the add-on configuration (including `MEILI_MASTER_KEY`) and the app key.
+
+The search index is **not** in the backup: it is rebuilt from the database on
+the first start after a restore, so search results may take a moment to appear.
+
+To restore, pick the backup in **Settings → System → Backups** and restore the
+Bar Assistant add-on (with or without the rest of Home Assistant). The add-on
+starts with the backed-up data; anything created after that backup is replaced.
 
 ## Updating
 
