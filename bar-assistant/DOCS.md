@@ -50,13 +50,12 @@ Pick one provider; the single API key/URL is routed to it automatically.
 
 | Option | Notes |
 | --- | --- |
-| `provider` | `openai`, `anthropic`, `ollama`, `mistral`, `groq`, `xai`, `gemini`, `deepseek`, `openrouter`, `elevenlabs`, `voyageai`. |
+| `provider` | `openai`, `anthropic`, `ollama`, `mistral`, `groq`, `xai`, `gemini`, `deepseek`, `openrouter`. |
 | `model` | Model id for the chosen provider. |
 | `api_key` | API key for the chosen provider (not needed for `ollama`). |
-| `base_url` | Optional custom endpoint (e.g. your Ollama URL, an OpenAI-compatible gateway). |
-| `timeout` | Request timeout in seconds (default 60). |
+| `base_url` | Optional custom endpoint (e.g. your Ollama URL, an OpenAI-compatible gateway). Only honored for `openai`, `anthropic`, `gemini` and `ollama`. |
+| `timeout` | Request timeout in seconds (default 180). |
 | `image_provider` / `image_model` | Optional separate provider/model for image generation. If it differs from `provider`, it reuses the same `api_key`. |
-| `mcp_server` | Enable the built-in MCP server. |
 
 **Redis** (`redis` group)
 

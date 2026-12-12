@@ -1,5 +1,5 @@
 name: "Bar Assistant"
-version: "5.15.4.15.5"
+version: "6.16.5.14.0"
 description: "Meilisearch + Bar Assistant API + Salt Rim in a single add-on"
 url: "https://github.com/karlomikus/bar-assistant"
 slug: "bar-assistant"
@@ -57,14 +57,13 @@ schema:
   SESSION_LIFETIME: "int?"
   # --- AI / LLM (single provider; one generic key/url routed to the chosen one) ---
   ai:
-    provider: "list(openai|anthropic|ollama|mistral|groq|xai|gemini|deepseek|openrouter|elevenlabs|voyageai)?"
+    provider: "list(openai|anthropic|ollama|mistral|groq|xai|gemini|deepseek|openrouter)?"
     model: "str?"
     api_key: "password?"
     base_url: "url?"
     timeout: "int?"
-    image_provider: "list(openai|anthropic|ollama|mistral|groq|xai|gemini|deepseek|openrouter|elevenlabs|voyageai)?"
+    image_provider: "list(openai|anthropic|ollama|mistral|groq|xai|gemini|deepseek|openrouter)?"
     image_model: "str?"
-    mcp_server: "bool?"
   # --- Redis (external server; this image ships none) ---
   redis:
     host: "str?"

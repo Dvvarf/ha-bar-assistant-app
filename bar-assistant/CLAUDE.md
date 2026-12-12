@@ -124,7 +124,11 @@ first packaged release and `.1` added the optional AI/Redis/general add-on optio
 - **s6 supervises all three services:**
   - Bar Assistant (php-fpm + nginx) runs via the base image's own s6 services.
   - `meilisearch` and `salt-rim` are added as **s6 longrun** services under
-    `/etc/s6-overlay/s6-rc.d/`, registered in the `user` bundle.
+    `/etc/s6-overlay/s6-rc.d/`, registered in the `user` bundle — which, since
+    s6-overlay 3.2.3.2 (server 6.x), lives in
+    `/etc/s6-overlay/user-bundles.d/user/contents.d`, **not** `s6-rc.d/user`
+    (see fix #8). Every ordering edge is an empty file under the service's
+    `dependencies.d/`, and each of our services also depends on `base`.
   - A **`prep` oneshot** runs `ba-prep.sh`; `meilisearch` and `salt-rim` declare a
     dependency on it (`dependencies.d/prep`).
   - A **`meili-reindex` oneshot** (ordered after `99-bass`) repopulates the
@@ -370,6 +374,19 @@ Each is encoded in the Dockerfile with an inline comment; this is the index of
    ba-prep `chmod 0755` on that dir (uploads are public web assets; the DB lives in
    `/data`, not here). A 403→404 transition when testing means the traversal is
    fixed and the file is just absent.
+8. **s6 user bundle location (server 6.x / s6-overlay 3.2.3.2).** The `user`
+   bundle moved from `/etc/s6-overlay/s6-rc.d/user` to
+   `/etc/s6-overlay/user-bundles.d/user`, and the base registers php-fpm, nginx
+   and all its oneshots (`99-bass`, …) there. If `s6-rc.d/user` exists at all,
+   s6-overlay's `rc.init` treats it as a legacy layout and **drops
+   `user-bundles.d` entirely**, so the base's services are in no bundle and never
+   start: the container boots, Salt Rim serves `:2118`, but `:8081` is refused
+   forever. Register our services in `user-bundles.d/user/contents.d` and never
+   create `s6-rc.d/user`. Likewise the base ships dependencies only as
+   `dependencies.d/` entries (no legacy `dependencies` list files), so our
+   `99-bass → meili-ready` and `50-laravel-automations → prep` edges are
+   `touch`ed there. The Dockerfile `test`s this layout at build time so a future
+   move fails the build rather than shipping a dead image.
 
 ## The Alpine question (decided: stay on Debian)
 
@@ -464,14 +481,28 @@ image or the musl-lib copy starts breaking across Meilisearch upgrades.
   `/var/www/cocktails`, webroot `/public`, default listen `:8080` (override via the
   `NGINX_HTTP_PORT` env var — the vhost is rendered from `.template` files at boot,
   so editing the rendered nginx `listen` at build time does not stick; this image
-  sets `NGINX_HTTP_PORT=8081`). serversideup runs `/etc/entrypoint.d/*.sh` in
-  order during s6 init; Bar Assistant's own is `99-bass.sh` (migrations, app key,
-  Meilisearch index setup). Declares `VOLUME ["/var/www/cocktails/storage/bar-assistant"]`.
+  sets `NGINX_HTTP_PORT=8081`). At image build time serversideup's
+  `docker-php-serversideup-s6-init` converts each `/etc/entrypoint.d/*.sh` into an
+  s6 oneshot (script moved to `/etc/s6-overlay/scripts/<name>`, service in
+  `s6-rc.d/<name>`, chained in version order, php-fpm/nginx depending on the
+  last one); Bar Assistant's own is `99-bass` (migrations, app key, starter
+  media, Meilisearch index setup). php-fpm and nginx only start **after**
+  `99-bass`, so `:8081` is refused until first-boot migrations finish. Its
+  `5-fpm-pool-user` oneshot appends `user`/`group = www-data` to the pool
+  config when running as root (our build-time append is now redundant but
+  harmless — the last directive wins). Declares
+  `VOLUME ["/var/www/cocktails/storage/bar-assistant"]`.
 - **Bar Assistant config:** SQLite; `DB_DATABASE` overridable (default
   `storage_path('bar-assistant/database.ba3.sqlite')`). Uploads disk root =
   `storage_path('bar-assistant/uploads')` (NOT env-configurable); upload URL =
   `env('APP_URL') . '/uploads'`. Reads `MEILISEARCH_KEY`, `MEILISEARCH_HOST`,
   `APP_URL`. Real env vars override the baked `.env`.
+- **Bar Assistant 6 AI config** uses the Laravel AI SDK (`config/ai.php`, since
+  6.10): `GEN_AI_PROVIDER`/`GEN_AI_MODEL`/`GEN_AI_IMAGE_*`/`GEN_AI_TIMEOUT`
+  (default 180), provider keys `<PROVIDER>_API_KEY`; only `OPENAI_URL`,
+  `ANTHROPIC_URL`, `GEMINI_URL` and `OLLAMA_URL` exist. The MCP server
+  (`ENABLE_MCP_SERVER`) was removed in 6.0. `CACHE_DRIVER`/`SESSION_DRIVER`
+  are still the cache/session keys.
 - **Salt Rim image** = `FROM nginxinc/nginx-unprivileged`. Static SPA at
   `/var/www/html`; runtime config template at `/var/www/config.js` (the upstream
   entrypoint runs `envsubst` on it). In this image we copy it to

@@ -49,7 +49,7 @@ configuration:
         name: Provider
         description: >-
           AI provider to use: openai, anthropic, ollama, mistral, groq, xai,
-          gemini, deepseek, openrouter, elevenlabs or voyageai.
+          gemini, deepseek or openrouter.
       model:
         name: Model
         description: Model identifier for the chosen provider.
@@ -60,10 +60,11 @@ configuration:
         name: Base URL
         description: >-
           Optional custom endpoint, e.g. your Ollama URL or an
-          OpenAI-compatible gateway.
+          OpenAI-compatible gateway. Only used by openai, anthropic, gemini
+          and ollama.
       timeout:
         name: Timeout
-        description: Request timeout in seconds. Defaults to 60.
+        description: Request timeout in seconds. Defaults to 180.
       image_provider:
         name: Image provider
         description: >-
@@ -72,9 +73,6 @@ configuration:
       image_model:
         name: Image model
         description: Optional model identifier used for image generation.
-      mcp_server:
-        name: MCP server
-        description: Enable the built-in MCP (Model Context Protocol) server.
   redis:
     name: Redis
     description: >-
