@@ -3,6 +3,36 @@
 All notable changes to this add-on are documented here. Versions follow the
 5-part `<BA_maj>.<BA_min>.<SR_maj>.<SR_min>.<pkg>` scheme described in `CLAUDE.md`.
 
+## 6.16.5.14.0
+
+> ⚠️ **Major upgrade of both upstreams — back up the add-on before updating.**
+> Bar Assistant 6 and Salt Rim 5 only work together, so they move in one
+> release. Your data migrates automatically on first boot (verified with a
+> 5.15.4 database: users, bars, recipes and login tokens carry over).
+
+- Update bundled Bar Assistant server from 5.15.4 to 6.16.0 and Salt Rim from
+  4.15.0 to 5.14.0. Upstream highlights of Bar Assistant 6: the personal
+  "user shelf" is replaced by per-member inventories (your existing shelf is
+  migrated into an inventory named "My Shelf"), the `Moderator` role is merged
+  into `Admin`, and AI features now run on the Laravel AI SDK. See the upstream
+  changelogs of [Bar Assistant](https://github.com/karlomikus/bar-assistant/blob/HEAD/CHANGELOG.md)
+  and [Salt Rim](https://github.com/karlomikus/vue-salt-rim/blob/HEAD/CHANGELOG.md)
+  for the full list.
+- Register the add-on's own s6 services (`prep`, `meilisearch`, `meili-ready`,
+  `meili-reindex`, `salt-rim`) the way the s6-overlay 3.2.3.2 shipped in the
+  new server image expects: in `/etc/s6-overlay/user-bundles.d/user`, with
+  `dependencies.d/` entries. The old `s6-rc.d/user` bundle made s6 ignore the
+  base image's own bundle, so php-fpm/nginx never started and the API stayed
+  unreachable. The build now fails fast if this layout changes again.
+- Remove the `ai.mcp_server` option: Bar Assistant 6 removed its MCP server.
+- Drop `elevenlabs` and `voyageai` from the `ai.provider` / `ai.image_provider`
+  choices. They are speech/embedding services that cannot serve Bar
+  Assistant's text or image features, and `elevenlabs` is no longer a valid
+  provider name upstream. If you had picked one, clear it before updating.
+- `ai.base_url` is now only honored for `openai`, `anthropic`, `gemini` and
+  `ollama` (the providers that read a custom URL upstream). The default AI
+  timeout upstream is now 180 seconds.
+
 ## 5.15.4.15.5
 
 - Update bundled Bar Assistant server from 5.15.3 to 5.15.4.

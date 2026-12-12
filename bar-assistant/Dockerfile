@@ -32,10 +32,10 @@
 # "Versioning" in CLAUDE.md). When an upstream moves, bump the matching tag here
 # AND the version: a major/minor move updates the matching field, a patch move
 # bumps <pkg>.
-ARG BUILD_FROM=barassistant/server:5.15.4
+ARG BUILD_FROM=barassistant/server:6.16.0
 
 FROM getmeili/meilisearch:v1.60.1 AS meili
-FROM barassistant/salt-rim:4.15.0 AS saltrim
+FROM barassistant/salt-rim:5.14.0 AS saltrim
 
 FROM ${BUILD_FROM}
 
@@ -384,10 +384,14 @@ for k in LOG_LEVEL ENABLE_FEEDS SESSION_LIFETIME; do
     [ -n "$v" ] && set_env "$k" "$v"
 done
 
-# --- AI / LLM. The `ai.provider` dropdown picks a Prism provider; the single
-# generic api_key/base_url is routed to that provider's own *_API_KEY / *_URL
-# (the uppercased provider name matches every Prism provider, e.g.
-# anthropic -> ANTHROPIC_API_KEY / ANTHROPIC_URL). Ollama needs no key. ---
+# --- AI / LLM. The `ai.provider` dropdown picks a Laravel AI SDK provider
+# (Bar Assistant's config/ai.php, since server 6.10); the single generic
+# api_key/base_url is routed to that provider's own *_API_KEY / *_URL (the
+# uppercased provider name matches every provider offered in the dropdown, e.g.
+# anthropic -> ANTHROPIC_API_KEY / ANTHROPIC_URL). Only openai, anthropic,
+# gemini and ollama read a *_URL upstream; for the others base_url is inert.
+# Ollama needs no key. (Server 6.0 removed the MCP server, so there is no
+# ENABLE_MCP_SERVER option any more.) ---
 AI_PROVIDER="$(optp ai provider)"
 if [ -n "$AI_PROVIDER" ]; then
     set_env GEN_AI_PROVIDER "$AI_PROVIDER"
@@ -399,7 +403,6 @@ if [ -n "$AI_PROVIDER" ]; then
 fi
 v="$(optp ai image_provider)"; [ -n "$v" ] && set_env GEN_AI_IMAGE_PROVIDER "$v"
 v="$(optp ai image_model)";    [ -n "$v" ] && set_env GEN_AI_IMAGE_MODEL "$v"
-v="$(optp ai mcp_server)";     [ -n "$v" ] && set_env ENABLE_MCP_SERVER "$v"
 
 # --- Redis. With a host set, switch cache + session to Redis and point at it.
 # QUEUE_CONNECTION stays the upstream `sync` default on purpose: this image runs
@@ -488,11 +491,29 @@ RUN chmod +x /usr/local/bin/meili-reindex.sh
 #   salt-rim    longrun  -> depends on prep
 # The base's 99-bass is made to depend on meili-ready so its index sync only
 # runs once Meilisearch is serving.
+#
+# Layout (s6-overlay >= 3.2.3.2, shipped since barassistant/server 6.x):
+#   * the `user` bundle lives in /etc/s6-overlay/user-bundles.d/user/contents.d,
+#     NOT /etc/s6-overlay/s6-rc.d/user. Do not create s6-rc.d/user: when that
+#     legacy dir exists, rc.init ignores user-bundles.d entirely -- and that is
+#     where the base registers php-fpm, nginx and its oneshots, so none of them
+#     would start (the API on :8081 never comes up).
+#   * dependencies are one empty file per dependency under dependencies.d/
+#     (the base no longer ships the legacy `dependencies` list files).
+#   * every user service also depends on `base`, as s6-overlay recommends and
+#     the base's own services do.
+# The `test` guards fail the BUILD if a future base image moves this layout
+# again, rather than shipping an image whose services silently never start.
 # ---------------------------------------------------------------------------
 RUN set -eux; \
     base=/etc/s6-overlay/s6-rc.d; \
+    bundle=/etc/s6-overlay/user-bundles.d/user/contents.d; \
+    test -d "$bundle"; \
+    test ! -e "$base/user"; \
+    test -d "$base/99-bass/dependencies.d"; \
+    test -d "$base/50-laravel-automations/dependencies.d"; \
     # prep (oneshot)
-    mkdir -p "$base/prep"; \
+    mkdir -p "$base/prep/dependencies.d"; \
     printf 'oneshot' > "$base/prep/type"; \
     printf '%s\n' '/command/with-contenv bash /usr/local/bin/ba-prep.sh' > "$base/prep/up"; \
     # meilisearch (longrun)
@@ -515,17 +536,20 @@ RUN set -eux; \
     printf 'oneshot' > "$base/meili-reindex/type"; \
     printf '%s\n' '/command/with-contenv bash /usr/local/bin/meili-reindex.sh' > "$base/meili-reindex/up"; \
     touch "$base/meili-reindex/dependencies.d/99-bass"; \
+    # every one of our services also depends on s6-overlay's `base` bundle
+    for svc in prep meilisearch meili-ready salt-rim meili-reindex; do \
+        touch "$base/$svc/dependencies.d/base"; \
+    done; \
     # make the base's 99-bass init wait for Meilisearch readiness
-    printf '%s\n' 'meili-ready' >> "$base/99-bass/dependencies"; \
+    touch "$base/99-bass/dependencies.d/meili-ready"; \
     # ensure prep (which writes .env) runs before the base bakes config:cache
-    printf '%s\n' 'prep' >> "$base/50-laravel-automations/dependencies"; \
+    touch "$base/50-laravel-automations/dependencies.d/prep"; \
     # register our services in the user bundle
-    mkdir -p "$base/user/contents.d"; \
-    touch "$base/user/contents.d/prep" \
-          "$base/user/contents.d/meilisearch" \
-          "$base/user/contents.d/meili-ready" \
-          "$base/user/contents.d/meili-reindex" \
-          "$base/user/contents.d/salt-rim"
+    touch "$bundle/prep" \
+          "$bundle/meilisearch" \
+          "$bundle/meili-ready" \
+          "$bundle/meili-reindex" \
+          "$bundle/salt-rim"
 
 RUN cat > /etc/s6-overlay/s6-rc.d/meilisearch/run <<'RUNMEILI'
 #!/command/with-contenv sh
@@ -558,7 +582,7 @@ RUN chmod +x /etc/s6-overlay/s6-rc.d/meilisearch/run \
              /etc/s6-overlay/s6-rc.d/salt-rim/run
 
 LABEL \
-  io.hass.version="5.15.4.15.5" \
+  io.hass.version="6.16.5.14.0" \
   io.hass.type="app" \
   io.hass.arch="aarch64|amd64" \
   io.hass.name="Bar Assistant stack" \
