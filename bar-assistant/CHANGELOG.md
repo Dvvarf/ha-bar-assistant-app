@@ -3,6 +3,11 @@
 All notable changes to this add-on are documented here. Versions follow the
 5-part `<BA_maj>.<BA_min>.<SR_maj>.<SR_min>.<pkg>` scheme described in `CLAUDE.md`.
 
+## 5.15.4.15.5
+
+- Update bundled Bar Assistant server from 5.15.3 to 5.15.4.
+- Update bundled Meilisearch from v1.50.0 to v1.60.1.
+
 ## 5.15.4.15.4
 
 - Update bundled Meilisearch from v1.48 to v1.50. The engine is pinned to its
