@@ -225,6 +225,15 @@ mkdir -p /data/meilisearch \
          /data/bar-assistant/uploads \
          /data/bar-assistant/exports \
          /data/bar-assistant/temp
+# Pre-create the SQLite DB so it is born www-data-owned (the chown below). On a
+# fresh install it doesn't exist yet, and the base's 99-bass runs
+# `artisan migrate` as root (this image is USER root), which would otherwise
+# create it root:root 0644 -> php-fpm (www-data) gets "attempt to write a
+# readonly database" until a restart re-runs this chown. An empty file is a
+# valid empty SQLite DB; migrate fills it. The `fix-owner` oneshot (after
+# 99-bass) is the backstop for anything else 99-bass creates as root.
+DB_FILE="${DB_DATABASE:-/data/bar-assistant/database.ba3.sqlite}"
+[ -e "$DB_FILE" ] || : > "$DB_FILE"
 chown -R www-data:www-data /data/meilisearch /data/bar-assistant 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
@@ -426,6 +435,26 @@ exit 0
 PREP
 RUN chmod +x /usr/local/bin/ba-prep.sh
 
+# Hand everything the base's 99-bass created as root back to www-data. 99-bass
+# runs as root here (USER root) and, on a FRESH install, creates the SQLite DB
+# (via `artisan migrate`), the uploads/{cocktails,ingredients,temp} dirs and the
+# starter catalog -- all root-owned, so the API (php-fpm workers = www-data)
+# can't write them: registration fails with "attempt to write a readonly
+# database" and image uploads fail, until a restart lets ba-prep's chown fix
+# them. Runs as the `fix-owner` oneshot ordered AFTER 99-bass and BEFORE
+# php-fpm, so the API never serves a request against root-owned state. Only
+# root-owned entries are touched (find -user root), so a large uploads tree
+# costs a scan, not a rewrite. -h: chown symlinks themselves, never follow them.
+RUN cat > /usr/local/bin/ba-fix-owner.sh <<'FIXOWN'
+#!/usr/bin/env bash
+for d in /data/bar-assistant /var/www/cocktails/storage; do
+    [ -d "$d" ] || continue
+    find "$d" -xdev -user root -exec chown -h www-data:www-data {} + 2>/dev/null || true
+done
+exit 0
+FIXOWN
+RUN chmod +x /usr/local/bin/ba-fix-owner.sh
+
 # Wait until Meilisearch is actually serving. The base's 99-bass init runs
 # `scout:sync-index-settings`, which hard-fails (set -e -> exit 2) if Meilisearch
 # isn't reachable yet -- so without this gate 99-bass races the meilisearch
@@ -536,8 +565,16 @@ RUN set -eux; \
     printf 'oneshot' > "$base/meili-reindex/type"; \
     printf '%s\n' '/command/with-contenv bash /usr/local/bin/meili-reindex.sh' > "$base/meili-reindex/up"; \
     touch "$base/meili-reindex/dependencies.d/99-bass"; \
+    # fix-owner (oneshot) -> hand root-created first-boot state (SQLite DB,
+    # uploads dirs) back to www-data AFTER 99-bass and BEFORE php-fpm serves.
+    mkdir -p "$base/fix-owner/dependencies.d"; \
+    printf 'oneshot' > "$base/fix-owner/type"; \
+    printf '%s\n' '/command/with-contenv bash /usr/local/bin/ba-fix-owner.sh' > "$base/fix-owner/up"; \
+    touch "$base/fix-owner/dependencies.d/99-bass"; \
+    test -d "$base/php-fpm/dependencies.d"; \
+    touch "$base/php-fpm/dependencies.d/fix-owner"; \
     # every one of our services also depends on s6-overlay's `base` bundle
-    for svc in prep meilisearch meili-ready salt-rim meili-reindex; do \
+    for svc in prep meilisearch meili-ready salt-rim meili-reindex fix-owner; do \
         touch "$base/$svc/dependencies.d/base"; \
     done; \
     # make the base's 99-bass init wait for Meilisearch readiness
@@ -549,6 +586,7 @@ RUN set -eux; \
           "$bundle/meilisearch" \
           "$bundle/meili-ready" \
           "$bundle/meili-reindex" \
+          "$bundle/fix-owner" \
           "$bundle/salt-rim"
 
 RUN cat > /etc/s6-overlay/s6-rc.d/meilisearch/run <<'RUNMEILI'
