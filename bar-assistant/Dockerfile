@@ -115,15 +115,17 @@ http {
         root /var/www/salt-rim;
 
         # config.js carries the runtime API_URL/MEILISEARCH_URL that ba-prep +
-        # envsubst bake from the user's add-on options on every boot. Served as a
-        # plain static file the browser would cache it indefinitely, so after a
-        # user changes an option (e.g. MEILISEARCH_URL's host) the page keeps
-        # replaying the stale value from the cached copy. Cap the cache at one day
-        # so an option change propagates within a day (or immediately on a hard
-        # reload) without re-fetching it on every single page load.
+        # envsubst bake from the user's add-on options on every boot, plus the
+        # Salt Rim VERSION (Settings > About) taken from the image's template.
+        # Both change on an option change or an add-on update, so the browser
+        # must not replay a cached copy (a one-day max-age kept showing the
+        # previous client version after an update). `no-cache` still lets it
+        # keep the file but revalidates on every load: the file is rewritten
+        # each boot, so Last-Modified/ETag change on restart or update and the
+        # usual case is a cheap 304. The service worker doesn't precache or
+        # route it, so this header alone decides freshness.
         location = /config.js {
-            add_header Cache-Control "public, max-age=86400" always;
-            expires 1d;
+            add_header Cache-Control "no-cache" always;
             try_files $uri =404;
         }
 
@@ -752,7 +754,7 @@ RUN chmod +x /etc/s6-overlay/s6-rc.d/meilisearch/run \
              /etc/s6-overlay/s6-rc.d/salt-rim/run
 
 LABEL \
-  io.hass.version="6.16.5.14.3" \
+  io.hass.version="6.16.5.14.4" \
   io.hass.type="app" \
   io.hass.arch="aarch64|amd64" \
   io.hass.name="Bar Assistant stack" \

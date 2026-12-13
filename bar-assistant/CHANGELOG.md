@@ -3,6 +3,10 @@
 All notable changes to this add-on are documented here. Versions follow the
 5-part `<BA_maj>.<BA_min>.<SR_maj>.<SR_min>.<pkg>` scheme described in `CLAUDE.md`.
 
+## 6.16.5.14.4
+
+- Packaging update (PR #34: Revalidate Salt Rim config.js so About shows the updated client version).
+
 ## 6.16.5.14.3
 
 - Packaging update (PR #32: Make Home Assistant backups hold a consistent, restorable database).

@@ -91,6 +91,16 @@ echo "$cfg" | grep -q "localhost:2118/bar"    || { echo "  FAIL config.js missin
 echo "$cfg" | grep -q "localhost:2118/search" || { echo "  FAIL config.js missing MEILISEARCH_URL"; fail=1; }
 [ "$fail" = 0 ] && echo "  ok   config.js contains API_URL + MEILISEARCH_URL"
 
+# config.js changes on every option change and add-on update (it carries the
+# Salt Rim VERSION shown in Settings > About), so it must be revalidated, never
+# served from a long-lived browser cache.
+cc="$(curl -sI "${BASE}/config.js" | tr -d '\r' | grep -i '^cache-control:' | cut -d' ' -f2-)"
+if [ "$cc" = "no-cache" ]; then
+    echo "  ok   config.js Cache-Control: no-cache"
+else
+    echo "  FAIL config.js Cache-Control is '${cc}', want 'no-cache'"; fail=1
+fi
+
 echo "==> Checking Meilisearch reports available"
 curl -s "${BASE}/search/health" | grep -q '"status":"available"' \
     && echo "  ok   meilisearch available" \
