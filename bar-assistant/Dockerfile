@@ -32,10 +32,10 @@
 # "Versioning" in CLAUDE.md). When an upstream moves, bump the matching tag here
 # AND the version: a major/minor move updates the matching field, a patch move
 # bumps <pkg>.
-ARG BUILD_FROM=barassistant/server:6.16.0
+ARG BUILD_FROM=barassistant/server:6.17.1
 
-FROM getmeili/meilisearch:v1.60.1 AS meili
-FROM barassistant/salt-rim:5.14.0 AS saltrim
+FROM getmeili/meilisearch:v1.60.2 AS meili
+FROM barassistant/salt-rim:5.15.1 AS saltrim
 
 FROM ${BUILD_FROM}
 
